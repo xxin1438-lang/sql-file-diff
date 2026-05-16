@@ -6,6 +6,20 @@ Generates executable diff SQL by comparing local vs production SQL dump files. *
 
 ---
 
+## 解决什么问题 / What Problem It Solves
+
+**服务上线时忘记执行 SQL 是最常见的上线事故之一。** 开发过程中新建了表、加了字段、插入了配置数据，但上线清单里漏掉了其中某条——等到线上报错才发现。
+
+这个工具的目标是：**每次上线前，把测试库和生产库的结构/数据差异自动列出来**，生成可直接执行的 DDL/DML，让上线 SQL 不再靠人脑记忆。
+
+---
+
+**One of the most common deployment incidents is forgetting to run SQL migrations.** New tables, added columns, or seed data rows get lost between development and production.
+
+This tool's goal: **before every deployment, automatically surface the diff between your test and production databases**, generating ready-to-run DDL/DML so deployment SQL is never left to memory.
+
+---
+
 ## 中文说明
 
 ### 功能概述
@@ -18,21 +32,57 @@ Generates executable diff SQL by comparing local vs production SQL dump files. *
 
 支持数据库：**MySQL**、**Doris**
 
-### 快速开始
+### 标准上线流程
 
-在项目根目录调用：
+```
+测试服务器                    生产服务器                    本地开发机
+    │                             │                             │
+    │  ./export_db_sql.py local   │  ./export_db_sql.py prod   │
+    │  → .db-diff/mysql/local/   │  → .db-diff/mysql/prod/    │
+    │                             │                             │
+    └─────────── scp ─────────────┴──────────── scp ───────────▶│
+                                                                 │
+                                                          /sql-file-diff
+                                                                 │
+                                                  docs/sql/deploy/YYYYMMDD_*.sql
+```
+
+### 第一步：在服务器上导出 SQL
+
+`export_db_sql.py` 需要放在各服务器的项目目录中运行。
+
+**在生产服务器上：**
+```bash
+./export_db_sql.py prod
+```
+
+**在测试服务器上：**
+```bash
+./export_db_sql.py local
+```
+
+> 首次运行会提示输入数据库连接参数，并保存到 `.db-diff-export.yaml`（自动加入 `.gitignore`）。后续运行直接复用，无需重复录入。
+>
+> 环境标识（`prod` / `local`）也会保存，下次运行同一台服务器时可省略参数。
+
+导出文件自动写入：
+- `.db-diff/mysql/prod/schema/` 或 `.db-diff/mysql/prod/data/`
+- `.db-diff/mysql/local/schema/` 或 `.db-diff/mysql/local/data/`
+
+### 第二步：将文件同步到本地
+
+```bash
+scp -r user@prod-server:/path/to/project/.db-diff/mysql/prod/  .db-diff/mysql/prod/
+scp -r user@test-server:/path/to/project/.db-diff/mysql/local/ .db-diff/mysql/local/
+```
+
+### 第三步：生成差异 SQL
 
 ```
 /sql-file-diff
 ```
 
-跳过交互，直接指定参数：
-
-```
-/sql-file-diff mysql schema
-/sql-file-diff mysql data
-/sql-file-diff mysql both
-```
+按提示选择数据库类型和对比模式，输出文件写入 `docs/sql/deploy/`。
 
 ### 目录结构
 
@@ -50,26 +100,6 @@ Generates executable diff SQL by comparing local vs production SQL dump files. *
     │   └── schema/
     └── local/
         └── schema/
-```
-
-输出文件路径：`docs/sql/deploy/YYYYMMDD_{db_type}_{schema|data}_diff.sql`
-
-### 如何导出 SQL 文件
-
-使用项目根目录的 `export_db_sql.py`（在目标服务器上运行）：
-
-```bash
-pip install pymysql pyyaml
-
-python3 export_db_sql.py prod    # 导出生产库 → .db-diff/mysql/prod/
-python3 export_db_sql.py local   # 导出测试库 → .db-diff/mysql/local/
-```
-
-再通过 scp 拉到本地：
-
-```bash
-scp -r user@prod-server:/path/.db-diff/mysql/prod/  .db-diff/mysql/prod/
-scp -r user@test-server:/path/.db-diff/mysql/local/ .db-diff/mysql/local/
 ```
 
 ### 输出说明
@@ -90,14 +120,12 @@ scp -r user@test-server:/path/.db-diff/mysql/local/ .db-diff/mysql/local/
 
 #### data 模式（DML）
 
-- **UPSERT**：将 local 文件中**所有行**生成为 `INSERT ... ON DUPLICATE KEY UPDATE`。若 prod 已有相同数据，执行不产生实际变更（幂等）。
-- **DELETE**（可选）：仅输出 prod 有而 local 无的行，以注释形式输出，需人工解除注释后执行。
-
-> **注意**：即使两边数据完全一致，data 模式也会为所有 local 行生成 UPSERT 语句——这是设计行为，执行这些语句是安全的。
+- **UPSERT**：将 local 文件中的所有行生成为 `INSERT ... ON DUPLICATE KEY UPDATE`，幂等执行。即使两边数据已一致，执行也不产生副作用。
+- **DELETE**（可选）：prod 有而 local 无的行以注释形式输出，需人工解除注释后执行。
 
 ### 高风险操作
 
-`DROP TABLE`、`DROP COLUMN`、`DROP INDEX` 均标记为 `[HIGH RISK]`，生成后需人工审查确认业务代码不再依赖相关结构，再手动执行。
+`DROP TABLE`、`DROP COLUMN`、`DROP INDEX` 均标记为 `[HIGH RISK]`，生成后需人工确认业务代码不再依赖相关结构，再手动执行。
 
 ---
 
@@ -113,89 +141,66 @@ scp -r user@test-server:/path/.db-diff/mysql/local/ .db-diff/mysql/local/
 
 Supported databases: **MySQL**, **Doris**
 
-### Quick Start
+### Standard Deployment Workflow
 
-Invoke from the project root:
+**Step 1 — Export from servers**
+
+Run `export_db_sql.py` on each server. The script connects to the local database and writes SQL files to `.db-diff/`.
+
+On the production server:
+```bash
+./export_db_sql.py prod
+```
+
+On the test/staging server:
+```bash
+./export_db_sql.py local
+```
+
+> Connection parameters are saved to `.db-diff-export.yaml` on first run (auto-added to `.gitignore`). The `env` label is also saved — subsequent runs on the same server can omit the argument.
+
+**Step 2 — Sync files to your local machine**
+
+```bash
+scp -r user@prod-server:/path/to/project/.db-diff/mysql/prod/  .db-diff/mysql/prod/
+scp -r user@test-server:/path/to/project/.db-diff/mysql/local/ .db-diff/mysql/local/
+```
+
+**Step 3 — Generate diff SQL**
 
 ```
 /sql-file-diff
 ```
 
-Skip interactive prompts by passing arguments directly:
-
-```
-/sql-file-diff mysql schema
-/sql-file-diff mysql data
-/sql-file-diff mysql both
-```
-
-### Directory Layout
-
-```
-.db-diff/
-├── mysql/
-│   ├── prod/
-│   │   ├── schema/   ← Production CREATE TABLE dumps (*.sql)
-│   │   └── data/     ← Production INSERT data dumps (*.sql)
-│   └── local/
-│       ├── schema/   ← Local/test CREATE TABLE dumps (*.sql)
-│       └── data/     ← Local/test INSERT data dumps (*.sql)
-└── doris/
-    ├── prod/
-    │   └── schema/
-    └── local/
-        └── schema/
-```
-
-Output: `docs/sql/deploy/YYYYMMDD_{db_type}_{schema|data}_diff.sql`
-
-### Exporting SQL Files
-
-Use the bundled `export_db_sql.py` script (run on the target server):
-
-```bash
-pip install pymysql pyyaml
-
-python3 export_db_sql.py prod    # exports prod → .db-diff/mysql/prod/
-python3 export_db_sql.py local   # exports local → .db-diff/mysql/local/
-```
-
-Then copy to your local machine:
-
-```bash
-scp -r user@prod-server:/path/.db-diff/mysql/prod/  .db-diff/mysql/prod/
-scp -r user@test-server:/path/.db-diff/mysql/local/ .db-diff/mysql/local/
-```
+Follow the prompts. Output is written to `docs/sql/deploy/YYYYMMDD_{db_type}_{schema|data}_diff.sql`.
 
 ### Output Reference
 
 #### schema mode (DDL)
 
-All generated statements are **idempotent** and safe to re-run against an existing production database:
+All generated statements are **idempotent** — safe to re-run against an existing production database:
 
 | Change type | Generated SQL | Notes |
 |-------------|--------------|-------|
-| Table in local, not in prod | `CREATE TABLE IF NOT EXISTS` | Safe to run directly |
+| Table in local, not in prod | `CREATE TABLE IF NOT EXISTS` | Run directly |
 | New column | `ALTER TABLE ... ADD COLUMN` (PREPARE-wrapped) | Skipped if column already exists |
 | Column definition changed | `ALTER TABLE ... MODIFY COLUMN` (PREPARE-wrapped) | Only runs if column exists |
 | New index | `ALTER TABLE ... ADD INDEX` (PREPARE-wrapped) | Skipped if index already exists |
-| Index in prod, not in local | `ALTER TABLE ... DROP INDEX` | Marked **[HIGH RISK]** — review before running |
-| Column in prod, not in local | `ALTER TABLE ... DROP COLUMN` | Marked **[HIGH RISK]** — review before running |
-| Table in prod, not in local | `DROP TABLE IF EXISTS` | Marked **[HIGH RISK]** — review before running |
+| Index in prod, not in local | `ALTER TABLE ... DROP INDEX` | Marked **[HIGH RISK]** |
+| Column in prod, not in local | `ALTER TABLE ... DROP COLUMN` | Marked **[HIGH RISK]** |
+| Table in prod, not in local | `DROP TABLE IF EXISTS` | Marked **[HIGH RISK]** |
 
 #### data mode (DML)
 
-- **UPSERT**: Every row in the local dump is emitted as `INSERT ... ON DUPLICATE KEY UPDATE`. If prod already has identical data, execution produces no net change (idempotent).
-- **DELETE** (optional): Rows present in prod but absent in local are output as commented-out `DELETE` statements, requiring manual review before execution.
-
-> **Note**: Even when both sides are identical, the data mode generates UPSERT statements for all local rows — this is by design and safe to execute.
+- **UPSERT**: Every local row is emitted as `INSERT ... ON DUPLICATE KEY UPDATE`. Idempotent — safe even when prod already matches local.
+- **DELETE** (optional): Rows in prod but absent in local are output as commented-out `DELETE` statements for manual review.
 
 ### High-Risk Operations
 
-`DROP TABLE`, `DROP COLUMN`, and `DROP INDEX` are all marked `[HIGH RISK]` in the output. Before running them, confirm that no application code still references the affected structures.
+`DROP TABLE`, `DROP COLUMN`, and `DROP INDEX` are marked `[HIGH RISK]`. Confirm no application code references the affected structures before running them.
 
 ### Prerequisites
 
 - Python 3.7+
-- No third-party libraries required for the diff script itself
-- `pymysql` and `pyyaml` required only for `export_db_sql.py`
+- `pymysql` and `pyyaml`: required for `export_db_sql.py` only (`pip install pymysql pyyaml`)
+- No dependencies for the diff step itself

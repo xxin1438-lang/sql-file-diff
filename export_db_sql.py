@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
 DB SQL Exporter
-导出表结构 / 表数据到 .db-diff/{mysql,doris}/{prod,local}/{schema,data}/
+在目标服务器上运行，将表结构 / 表数据导出到 .db-diff/{mysql,doris}/{prod,local}/{schema,data}/
+供 sql-file-diff 工具对比生成上线 SQL，解决上线时遗漏 SQL 的问题。
 
 用法:
-  python3 export_db_sql.py prod    # 导出生产环境
-  python3 export_db_sql.py local   # 导出测试/本地环境
-  python3 export_db_sql.py         # 交互选择环境
+  ./export_db_sql.py prod    # 在生产服务器上运行
+  ./export_db_sql.py local   # 在测试服务器上运行
+
+  首次运行后连接参数自动保存至 .db-diff-export.yaml，后续无需重复录入。
 
 依赖: pip install pymysql pyyaml
 """
@@ -250,13 +252,19 @@ def export_data(conn, db: str, table: str, out_dir: Path, limit: int = 0):
 def main():
     conf = load_conf()
 
-    # 环境：从命令行参数读取，否则交互选择
+    # 环境：命令行参数 > 已保存配置 > 报错退出
     if len(sys.argv) > 1 and sys.argv[1] in ('prod', 'local'):
         env = sys.argv[1]
-        print(f"环境: {env}")
+        conf['env'] = env
+        save_conf(conf)
+    elif conf.get('env') in ('prod', 'local'):
+        env = conf['env']
     else:
-        env_label = choose("请选择环境:", ['prod（生产环境）', 'local（测试/本地环境）'])
-        env = 'prod' if 'prod' in env_label else 'local'
+        print("用法: ./export_db_sql.py prod   （在生产服务器上运行）")
+        print("      ./export_db_sql.py local  （在测试服务器上运行）")
+        sys.exit(1)
+
+    print(f"环境: {env}")
 
     # 1. 数据库类型
     db_type = choose("请选择数据库类型:", ['MySQL', 'Doris']).lower()
@@ -333,4 +341,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 
